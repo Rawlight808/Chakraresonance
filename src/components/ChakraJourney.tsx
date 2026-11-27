@@ -22,7 +22,27 @@ type AudioMode = 'tone' | 'music' | 'both'
  * step changes (manual nav or auto-advance).
  */
 type ManualSongLimit = 1 | 3 | 'all'
-const AUTO_CYCLE_TARGET = 3
+
+function songsForStep(chakraId: ChakraId, note: string) {
+  return (chakraSongs[chakraId] ?? []).filter((song) => song.note === note)
+}
+
+function autoPlaylistKey(chakraId: ChakraId, note: string) {
+  return `${chakraId}:${note}`
+}
+
+/** Every track the auto journey can reach, counted once even when two steps share a playlist. */
+function countAutoSongs() {
+  const seen = new Set<string>()
+  for (const journeyStep of journeySteps) {
+    for (const song of songsForStep(journeyStep.chakraId, journeyStep.note)) {
+      seen.add(song.file)
+    }
+  }
+  return seen.size
+}
+
+const AUTO_SONG_TOTAL = countAutoSongs()
 
 function shuffleSongs(songs: ChakraSong[]) {
   const nextSongs = [...songs]
@@ -78,7 +98,7 @@ export function ChakraJourney() {
   const navigate = useNavigate()
   const [currentIndex, setCurrentIndex] = useState(0)
   const [mode, setMode] = useState<JourneyMode>(null)
-  const [completedCycles, setCompletedCycles] = useState(0)
+  const [autoSongsPlayed, setAutoSongsPlayed] = useState(0)
   const [journeyComplete, setJourneyComplete] = useState(false)
   const [audioMode, setAudioMode] = useState<AudioMode>('both')
   const [isScreensaverOpen, setIsScreensaverOpen] = useState(false)
@@ -97,6 +117,7 @@ export function ChakraJourney() {
   const prevStepRef = useRef<string | null>(null)
   const autoSongQueueRef = useRef<Record<string, ChakraSong[]>>({})
   const autoSongIndexRef = useRef<Record<string, number>>({})
+  const autoSongsPlayedRef = useRef(0)
   const autoAdvanceInFlightRef = useRef(false)
   const handleSongEndRef = useRef<() => void>(() => {})
   const onSongEnded = useCallback(() => { handleSongEndRef.current() }, [])
@@ -160,28 +181,49 @@ export function ChakraJourney() {
   const wantsTone = audioMode === 'tone' || audioMode === 'both'
   const wantsMusic = audioMode === 'music' || audioMode === 'both'
   const hasSongs = songs.length > 0
-  const currentAutoCycle = Math.min(completedCycles + 1, AUTO_CYCLE_TARGET)
-  const autoProgress = ((completedCycles * totalSteps) + currentIndex + 1) / (AUTO_CYCLE_TARGET * totalSteps)
+  const autoProgress = AUTO_SONG_TOTAL === 0 ? 0 : autoSongsPlayed / AUTO_SONG_TOTAL
+
+  const playlistRemaining = useCallback((chakraId: ChakraId, note: string) => {
+    const available = songsForStep(chakraId, note)
+    if (available.length === 0) return 0
+    const index = autoSongIndexRef.current[autoPlaylistKey(chakraId, note)] ?? 0
+    return Math.max(0, available.length - index)
+  }, [])
 
   const getNextAutoSong = useCallback((chakraId: ChakraId, note: string) => {
-    const availableSongs = (chakraSongs[chakraId] ?? []).filter((song) => song.note === note)
+    const availableSongs = songsForStep(chakraId, note)
     if (availableSongs.length === 0) return null
 
-    const queueKey = `${chakraId}:${note}`
-
-    let queue = autoSongQueueRef.current[queueKey] ?? []
-    let index = autoSongIndexRef.current[queueKey] ?? 0
-
-    if (queue.length !== availableSongs.length || index >= queue.length) {
+    const queueKey = autoPlaylistKey(chakraId, note)
+    let queue = autoSongQueueRef.current[queueKey]
+    if (!queue) {
       queue = shuffleSongs(availableSongs)
       autoSongQueueRef.current[queueKey] = queue
-      index = 0
+      autoSongIndexRef.current[queueKey] = 0
     }
+
+    const index = autoSongIndexRef.current[queueKey] ?? 0
+    // Do not reshuffle. Once a playlist is finished, later visits to this
+    // chakra/note (including the shared root ascent + descent) must not replay it.
+    if (index >= queue.length) return null
 
     const selectedSong = queue[index] ?? null
     autoSongIndexRef.current[queueKey] = index + 1
+    if (selectedSong) {
+      autoSongsPlayedRef.current += 1
+      setAutoSongsPlayed(autoSongsPlayedRef.current)
+    }
     return selectedSong
   }, [])
+
+  const findNextAutoStep = useCallback((fromIndex: number) => {
+    for (let offset = 1; offset <= totalSteps; offset += 1) {
+      const idx = (fromIndex + offset) % totalSteps
+      const candidate = journeySteps[idx]
+      if (playlistRemaining(candidate.chakraId, candidate.note) > 0) return idx
+    }
+    return null
+  }, [playlistRemaining])
 
   const handleAudioModeChange = useCallback((newMode: AudioMode) => {
     const oldWantsTone = audioMode === 'tone' || audioMode === 'both'
@@ -283,23 +325,15 @@ export function ChakraJourney() {
       pageFade,
     ])
 
-    if (currentIndex === totalSteps - 1) {
-      const nextCompletedCycles = completedCycles + 1
-
-      if (nextCompletedCycles >= AUTO_CYCLE_TARGET) {
-        setCompletedCycles(AUTO_CYCLE_TARGET)
-        setIsPageFading(false)
-        finishJourney()
-        return
-      }
-
-      setCompletedCycles(nextCompletedCycles)
-      setCurrentIndex(0)
+    const nextIndex = findNextAutoStep(currentIndex)
+    if (nextIndex === null) {
+      setIsPageFading(false)
+      finishJourney()
       return
     }
 
-    setCurrentIndex(currentIndex + 1)
-  }, [completedCycles, currentIndex, fadeOutTone, finishJourney, wantsTone])
+    setCurrentIndex(nextIndex)
+  }, [currentIndex, fadeOutTone, findNextAutoStep, finishJourney, wantsTone])
 
   const advanceManualStep = useCallback(async () => {
     if (autoAdvanceInFlightRef.current) return
@@ -453,6 +487,13 @@ export function ChakraJourney() {
 
       setIsPageFading(false)
 
+      if (!selectedSong) {
+        const nextIndex = findNextAutoStep(currentIndex)
+        if (nextIndex === null) finishJourney()
+        else setCurrentIndex(nextIndex)
+        return
+      }
+
       const startAutoStep = async () => {
         try {
           if (isCancelled) return
@@ -488,6 +529,8 @@ export function ChakraJourney() {
     }
   }, [
     currentIndex,
+    findNextAutoStep,
+    finishJourney,
     getNextAutoSong,
     mode,
     playTone,
@@ -506,6 +549,8 @@ export function ChakraJourney() {
     if (selectedMode === 'auto') {
       autoSongQueueRef.current = {}
       autoSongIndexRef.current = {}
+      autoSongsPlayedRef.current = 0
+      setAutoSongsPlayed(0)
       // Auto mode used to also start the chakra tone alongside music; some
       // users find that overwhelming on first listen. Default to music-only
       // and let the user opt into 'both' (or 'tone') via the audio toggle.
@@ -517,7 +562,6 @@ export function ChakraJourney() {
     manualSongIndexRef.current = {}
     setMode(selectedMode)
     setCurrentIndex(0)
-    setCompletedCycles(0)
     setJourneyComplete(false)
     setIsPageFading(false)
     setManualSongLimit('all')
@@ -545,7 +589,6 @@ export function ChakraJourney() {
       setAudioMode('music')
       setMode('manual')
       setCurrentIndex(stepIndex)
-      setCompletedCycles(0)
       setJourneyComplete(false)
       setIsPageFading(false)
       setManualSongLimit(1)
@@ -1100,7 +1143,7 @@ export function ChakraJourney() {
         <div className="journey-select__content">
           <h1 className="journey-select__title">Choose Your Path</h1>
           <p className="journey-select__desc">
-            Auto mode starts tone and music automatically, then advances when each song ends.<br />
+            Auto mode cycles through every chakra and keeps going until every song has played.<br />
             Manual mode lets you control the pace.
           </p>
           <div className="journey-select__buttons">
@@ -1111,7 +1154,7 @@ export function ChakraJourney() {
             >
               <span className="journey-select__btn-icon" aria-hidden="true">∞</span>
               <span className="journey-select__btn-label">Auto Journey</span>
-              <span className="journey-select__btn-sub">Guided song-based experience</span>
+              <span className="journey-select__btn-sub">Plays every song, then rests</span>
             </button>
             <button
               type="button"
@@ -1129,7 +1172,7 @@ export function ChakraJourney() {
   }
 
   if (journeyComplete) {
-    const shareText = 'I just completed three full chakra tuning journeys on Chakra Resonance — root to crown and back, three times. ✨'
+    const shareText = 'I just listened through every song on a Chakra Resonance journey — root to crown and back. ✨'
     const shareUrl = window.location.origin
 
     const handleShare = async () => {
@@ -1157,9 +1200,9 @@ export function ChakraJourney() {
           <div className="journey-complete__orb" aria-hidden="true" />
           <h1>Journey Complete</h1>
           <p>
-            You have traveled the full circle three times, ascending through the
-            front of your body and descending down the back until the journey
-            came to rest at the root.
+            You have heard every song in the journey, ascending through the
+            front of your body and descending down the back until the last
+            track came to rest.
           </p>
           <p className="journey-complete__date">
             {new Date().toLocaleDateString(undefined, { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric' })}
@@ -1348,7 +1391,7 @@ export function ChakraJourney() {
                 />
               </div>
               <span className="chakra-timer__label">
-                Cycle {currentAutoCycle} of {AUTO_CYCLE_TARGET} · Step {currentIndex + 1} of {totalSteps}
+                Song {Math.min(autoSongsPlayed, AUTO_SONG_TOTAL)} of {AUTO_SONG_TOTAL} · Step {currentIndex + 1} of {totalSteps}
               </span>
             </div>
           )}
@@ -1542,7 +1585,7 @@ export function ChakraJourney() {
                 )}
 
                 {mode === 'auto' && wantsMusic && (
-                  <p className="audio-dock__hint">Each song ends the current stop, then the journey fades into the next chakra</p>
+                  <p className="audio-dock__hint">Each song ends the current stop. The journey keeps cycling until every song has played.</p>
                 )}
 
                 <p className="audio-dock__shortcuts">
