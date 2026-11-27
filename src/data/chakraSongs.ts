@@ -7,11 +7,11 @@ export interface ChakraSong {
 }
 
 /**
- * Tracks live in Supabase Storage (bucket: chakra-audio) under
- *   <chakra>/<filename>.mp3
+ * Tracks live in Cloudflare R2 at `media.chakraresonance.com` under
+ *   audio/<chakra>/<filename>.mp3
  *
- * `file` keeps the legacy `/audio/...` shape; `mediaUrl()` resolves it to
- * the public Supabase URL at runtime (see src/lib/media.ts).
+ * `file` is the logical `/audio/...` path; `mediaUrl()` rewrites it to the
+ * public CDN URL at runtime (see src/lib/media.ts).
  *
  * The source of truth for what's uploaded lives in scripts/upload-media.mjs,
  * which reads from `/Users/micah/Desktop/NEW CHAKRA MUSIC SUNO /432Hz`.

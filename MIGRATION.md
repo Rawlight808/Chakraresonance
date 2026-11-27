@@ -12,8 +12,7 @@ the R2 bucket.
   1. Already-absolute URL → returned as-is.
   2. `VITE_MEDIA_PUBLIC_BASE` set (e.g. `https://media.chakraresonance.com`)
      → `${BASE}/<path-without-leading-slash>` (segments URL-encoded).
-  3. Legacy `VITE_SUPABASE_URL` set → falls back to Supabase Storage URLs.
-  4. Otherwise → returns the path unchanged (lets local `public/` work).
+  3. Otherwise → returns the path unchanged (lets local `public/` work).
 - `src/audio/useMusicPlayer.ts` — assigns `audio.src = mediaUrl(url)` while
   keeping `currentSong` as the original logical path so all
   `song.file === currentSong` comparisons in the UI keep working.
@@ -142,7 +141,7 @@ For local dev, copy the same line into a `.env` file (already gitignored).
 
 `mediaUrl()` is the single switch:
 
-- Unset `VITE_MEDIA_PUBLIC_BASE` → falls back to Supabase (if those vars are
-  set) or to raw `/audio/...` paths.
+- Unset `VITE_MEDIA_PUBLIC_BASE` → falls back to raw `/audio/...` paths
+  (works locally if `public/audio/` exists).
 - Move to S3 / Bunny / etc. → swap the `VITE_MEDIA_PUBLIC_BASE` value, keep
   the same key layout in the new bucket. No code changes.
